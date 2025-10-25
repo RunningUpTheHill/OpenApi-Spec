@@ -1,0 +1,253 @@
+openapi: 3.1.1
+info:
+  title: Theater Seats Service API
+  version: 1.0.1
+  description:
+    Seats microservice that returns the seat map and availability for a specific showtime.
+    Intended to be called before creating a hold for payment, and again after an order is made to reflect updated availability of the seats.
+servers:
+  - url: https://api.cinema.com
+
+paths:
+  /seats/{showtimeId}:
+    get:
+      summary: Get the seat map and availability for a showtime
+      operationId: getSeatsByShowtime
+      parameters:
+        - in: path
+          name: showtimeId
+          required: true
+          description: Unique identifier of the showtime.
+          schema: { type: string }
+        - in: query
+          name: includePriceTiers
+          required: false
+          description: Include price tier information per seat block.
+          schema: { type: boolean, default: true }
+        - in: query
+          name: includeSeatMap
+          required: false
+          description: Include the full seat map layout.
+          schema: { type: boolean, default: true }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeatMapResponse'
+              examples:
+                example:
+                  value:
+                    showtimeId: "marvel_123"
+                    lastUpdatedAt: "2025-10-24T02:15:00Z"
+                    seatMap:
+                      rows: 12
+                      cols: 20
+                      blocks:
+                        - name: "A"
+                          startRow: 1
+                          endRow: 4
+                          seatTier: "standard"
+                          auditoriumType: "ScreenX"
+                        - name: "B"
+                          startRow: 5
+                          endRow: 8
+                          seatTier: "premium"
+                          auditoriumType: "4DX"
+                    availableSeats:
+                      - row: 3
+                        col: 8
+                        seatId: "A3-8"
+                      - row: 3
+                        col: 9
+                        seatId: "A3-9"
+                    priceTiers:
+                      - seatTier: "standard"
+                        auditoriumType: "ScreenX"
+                        price: 12.99
+                      - seatTier: "premium"
+                        auditoriumType: "4DX"
+                        price: 16.99
+        '404':
+          description: Not Found (showtime does not exist)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /holds:
+    post:
+      summary: Create a temporary seat hold
+      operationId: createSeatHold
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldCreateRequest'
+            examples:
+              example:
+                value:
+                  showtimeId: "marvel_123"
+                  seats: ["A3-8", "A3-9"]
+                  customerId: "cust_42"
+                  holdSeconds: 300
+      responses:
+        '201':
+          description: Hold created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HoldCreateResponse'
+              examples:
+                example:
+                  value:
+                    holdId: "hold_xyz789"
+                    showtimeId: "marvel_123"
+                    seats: ["A3-8", "A3-9"]
+                    expiresAt: "2025-10-24T02:20:00Z"
+        '400':
+          description: Invalid seat selection or malformed request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: One or more requested seats are already held or sold
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /holds/{holdId}:
+    delete:
+      summary: Release a seat hold
+      operationId: releaseSeatHold
+      parameters:
+        - in: path
+          name: holdId
+          required: true
+          description: Identifier of the seat hold to release.
+          schema: { type: string }
+      responses:
+        '204':
+          description: Hold released (no content)
+        '404':
+          description: Hold not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: Hold already expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+components:
+  schemas:
+    SeatMapResponse:
+      type: object
+      required: [showtimeId, availableSeats]
+      properties:
+        showtimeId:
+          type: string
+        lastUpdatedAt:
+          type: string
+          format: date-time
+        seatMap:
+          type: object
+          description: Optional full layout details if includeSeatMap=true.
+          properties:
+            rows: { type: integer, minimum: 1 }
+            cols: { type: integer, minimum: 1 }
+            blocks:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  startRow: { type: integer, minimum: 1 }
+                  endRow: { type: integer, minimum: 1 }
+                  seatTier:
+                    $ref: '#/components/schemas/SeatTier'
+                  auditoriumType:
+                    $ref: '#/components/schemas/AuditoriumType'
+        availableSeats:
+          type: array
+          items:
+            type: object
+            required: [seatId, row, col]
+            properties:
+              seatId: { type: string }
+              row: { type: integer, minimum: 1 }
+              col: { type: integer, minimum: 1 }
+        priceTiers:
+          type: array
+          description: Links seat tiers to auditorium types with prices in dollars.
+          items:
+            type: object
+            properties:
+              seatTier:
+                $ref: '#/components/schemas/SeatTier'
+              auditoriumType:
+                $ref: '#/components/schemas/AuditoriumType'
+              price:
+                type: number
+                description: Price in U.S. dollars.
+                examples: [12.99]
+
+    SeatTier:
+      type: string
+      description: Seat quality tier.
+      enum: [standard, premium, vip]
+
+    AuditoriumType:
+      type: string
+      description: Projection or motion format of the auditorium.
+      enum: [standard, "4DX", "ScreenX", IMAX, "Dolby Cinema"]
+
+    HoldCreateRequest:
+      type: object
+      required: [showtimeId, seats]
+      properties:
+        showtimeId:
+          type: string
+          description: Showtime to place the hold against.
+          examples: ["marvel_123"]
+        seats:
+          type: array
+          description: Array of seat identifiers to hold.
+          items:
+            type: string
+            description: Seat ID like "A3-8".
+        customerId:
+          type: string
+          description: Optional customer identifier for mapping the hold.
+        holdSeconds:
+          type: integer
+          minimum: 60
+          maximum: 1800
+          default: 300
+          description: Requested hold duration in seconds (server may cap/override).
+
+    HoldCreateResponse:
+      type: object
+      required: [holdId, showtimeId, seats, expiresAt]
+      properties:
+        holdId:
+          type: string
+        showtimeId:
+          type: string
+          examples: ["marvel_123"]
+        seats:
+          type: array
+          items: { type: string }
+        expiresAt:
+          type: string
+          format: date-time
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
